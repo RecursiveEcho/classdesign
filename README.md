@@ -33,18 +33,18 @@
 | --- | --- | --- |
 | `residential_area` 居民区表 | 一个居民区 | `id` 为自动分配的整数主键，`name` 为居民区名称，使用 `VARCHAR(100) NOT NULL`。 |
 | `pipeline_edge` 边表 | 两个居民区之间的一条候选管道 | `id` 为整数主键，`area_a_id` 和 `area_b_id` 均引用 `residential_area.id`，`cost` 为当前敷设代价。 |
-| `construction_plan` 方案结果表 | 一种算法在一次计算中生成的方案 | `id` 为整数主键，`algorithm` 取 `Prim` 或 `Kruskal`，`created_at` 为生成时间。 |
+| `construction_plan` 方案结果表 | 一种算法在一次计算中生成的方案 | `id` 为自动分配的整数主键，`algorithm` 记录 `Prim` 或 `Kruskal`，`created_at` 默认为生成时间。 |
 | `plan_edge` 方案明细表 | 某个方案选中的一条边 | `plan_id` 引用 `construction_plan.id`，`edge_id` 引用 `pipeline_edge.id`，两者合起来作为主键。`selected_cost` 记录选中时的敷设代价。 |
 
-在项目根目录的终端运行 `mysql -u 用户名 -p 数据库名 < schema.sql`，把用户名和数据库名换成自己的，即可创建居民区表和边表。已建过居民区表时，同一条命令会补建边表并保留原数据。[建表脚本](schema.sql)
+在项目根目录的终端运行 `mysql -u 用户名 -p 数据库名 < schema.sql`，把用户名和数据库名换成自己的，即可创建四张表。已建过居民区表和边表时，同一条命令会补建方案表和明细表并保留原数据。[建表脚本](schema.sql)
 
 用旧版脚本建过表的数据库，可执行一次 `ALTER TABLE residential_area DROP CHECK chk_residential_area_name;` 移除旧的名称格式检查。
 
-所有字段均为必填。两个代价字段都用 `DECIMAL(12,2)` 保存，允许零，禁止负值。
+所有字段均为必填。两个代价字段都用 `DECIMAL(12,2)` 保存；允许零、禁止负值，以及无向边端点顺序，由程序写入前校验，表里不重复写 `CHECK`。
 
-- **防止重复边**。保存前把较小的居民区编号放在 `area_a_id`。数据库要求 `area_a_id < area_b_id`，并要求这对编号唯一。这样，1 到 2 和 2 到 1 只算一条边，也不会出现居民区连到自己的记录。
+- **防止重复边**。保存前把较小的居民区编号放在 `area_a_id`，并保证 `area_a_id < area_b_id`。数据库对这对编号做唯一约束。这样，1 到 2 和 2 到 1 只算一条边，也不会出现居民区连到自己的记录。
 - **按代价查询**。用 `pipeline_edge.cost` 筛选指定范围内的管道，包含范围的两个端点。
-- **保存和查看历史**。方案和选边明细一次写入，已被引用的边保留原端点。按 `created_at` 查看历史，按 `plan_id` 读取选中的边。把这些边的 `selected_cost` 相加就是当时的总代价，以后调价也能还原原方案。
+- **保存和查看历史**。程序应在同一事务中保存方案和选边明细，并保留被历史方案引用的边的原端点。按 `created_at` 查看历史，按 `plan_id` 读取选中的边。把这些边的 `selected_cost` 相加就是当时的总代价，以后调价也能还原原方案。
 
 ### 表与程序对象的对应关系
 
