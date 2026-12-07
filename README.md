@@ -31,12 +31,14 @@
 
 | 表名 | 一行代表什么 | 字段 |
 | --- | --- | --- |
-| `residential_area` 居民区表 | 一个居民区 | `id` 为自动分配的整数主键，`name` 为必填名称，最多 100 个字符。 |
+| `residential_area` 居民区表 | 一个居民区 | `id` 为自动分配的整数主键，`name` 为居民区名称，使用 `VARCHAR(100) NOT NULL`。 |
 | `pipeline_edge` 边表 | 两个居民区之间的一条候选管道 | `id` 为整数主键，`area_a_id` 和 `area_b_id` 均引用 `residential_area.id`，`cost` 为当前敷设代价。 |
 | `construction_plan` 方案结果表 | 一种算法在一次计算中生成的方案 | `id` 为整数主键，`algorithm` 取 `Prim` 或 `Kruskal`，`created_at` 为生成时间。 |
 | `plan_edge` 方案明细表 | 某个方案选中的一条边 | `plan_id` 引用 `construction_plan.id`，`edge_id` 引用 `pipeline_edge.id`，两者合起来作为主键。`selected_cost` 记录选中时的敷设代价。 |
 
 在项目根目录的终端运行 `mysql -u 用户名 -p 数据库名 < schema.sql`，把用户名和数据库名换成自己的，即可创建居民区表和边表。已建过居民区表时，同一条命令会补建边表并保留原数据。[建表脚本](schema.sql)
+
+用旧版脚本建过表的数据库，可执行一次 `ALTER TABLE residential_area DROP CHECK chk_residential_area_name;` 移除旧的名称格式检查。
 
 所有字段均为必填。两个代价字段都用 `DECIMAL(12,2)` 保存，允许零，禁止负值。
 
