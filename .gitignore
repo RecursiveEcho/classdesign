@@ -1,0 +1,15 @@
+*.class
+.DS_Store
+
+# backend
+/backend/target/
+/backend/.mvn/
+/backend/.env
+
+# frontend (reserved)
+/frontend/node_modules/
+/frontend/dist/
+
+# ide
+.idea/workspace.xml
+.idea/shelf/

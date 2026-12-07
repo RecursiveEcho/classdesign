@@ -1,0 +1,55 @@
+# backend MVP（Spring Boot）
+
+当前只做后端最小 MVP，前端暂不实现。
+
+## 已实现（对应课设功能 1-3）
+
+1. 功能1：从 MySQL 读取居民区与管道代价
+2. 功能2：构造无向图并校验 `N > 10`
+3. 功能3：提供 Prim/Kruskal 比较接口骨架（算法实现位已预留）
+
+## 你要改的文件（低耦合）
+
+- `src/main/java/com/classdesign/service/solver/impl/PrimSolver.java`
+- `src/main/java/com/classdesign/service/solver/impl/KruskalSolver.java`
+
+只改这两个类即可，不用改 Controller / Mapper。
+
+## 启动
+
+1. 先在项目根执行：`mysql -u 用户名 -p 数据库名 < ../schema.sql`
+2. 复制本地环境文件并改账号：`cp .env.example .env`
+3. 在 `backend` 目录运行（必须在此目录，才会加载 `.env`）：
+
+```bash
+mvn spring-boot:run
+```
+
+## API 列表
+
+- `GET /api/v1/areas` 读取居民区
+- `GET /api/v1/edges` 读取候选边
+- `GET /api/v1/edges/by-cost?min=1&max=100` 按代价范围查边
+- `GET /api/v1/graph/summary` 构图并返回顶点/边数量（会触发 `N > 10` 校验）
+- `POST /api/v1/mst/compare` 比较两算法（当前会返回未实现，等你补算法）
+
+所有接口（含报错）统一包在 `ApiResult` 里：
+
+```json
+{
+  "code": "OK",
+  "message": "success",
+  "data": { }
+}
+```
+
+失败时 `code` 为错误码（如 `VALIDATION_ERROR`），`data` 为 `null`。
+
+比较请求体示例：
+
+```json
+{
+  "firstAlgorithm": "Prim",
+  "secondAlgorithm": "Kruskal"
+}
+```
