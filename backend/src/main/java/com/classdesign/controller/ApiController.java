@@ -5,6 +5,7 @@ import com.classdesign.dto.CompareRequest;
 import com.classdesign.dto.CompareResponse;
 import com.classdesign.dto.GraphSummaryResponse;
 import com.classdesign.graph.UndirectedGraph;
+import com.classdesign.model.ConstructionPlan;
 import com.classdesign.model.PipelineEdge;
 import com.classdesign.model.ResidentialArea;
 import com.classdesign.service.MstCompareService;
@@ -82,7 +83,7 @@ public class ApiController {
 
     // ── 功能 3：Prim / Kruskal 比较 ───────────────────────────────────────
 
-    @Operation(summary = "比较两种最小生成树算法", description = "对同一张图分别用两种算法求解，返回各自总代价及是否一致")
+    @Operation(summary = "比较两种最小生成树算法", description = "对同一张图分别求解，返回各自选边、总代价及是否一致")
     @PostMapping("/mst/compare")
     public ApiResult<CompareResponse> mstCompare(@Valid @RequestBody CompareRequest request) {
         UndirectedGraph graph = pipelineQueryService.loadAndBuildGraph();
@@ -91,7 +92,18 @@ public class ApiController {
         return ApiResult.ok(new CompareResponse(
                 result.firstPlan().getAlgorithm(), result.firstTotal(),
                 result.secondPlan().getAlgorithm(), result.secondTotal(),
-                result.sameTotalCost()));
+                result.sameTotalCost(),
+                selectedEdges(result.firstPlan(), graph), selectedEdges(result.secondPlan(), graph)));
+    }
+
+    private List<CompareResponse.SelectedEdgeResponse> selectedEdges(ConstructionPlan plan, UndirectedGraph graph) {
+        return plan.getSelectedEdges().stream().map(selected -> {
+            PipelineEdge edge = selected.edge();
+            return new CompareResponse.SelectedEdgeResponse(
+                    edge.getId(), edge.getAreaAId(), graph.getVertices().get(edge.getAreaAId()).getName(),
+                    edge.getAreaBId(), graph.getVertices().get(edge.getAreaBId()).getName(),
+                    selected.selectedCost());
+        }).toList();
     }
 
     // ── 功能 4-6：TODO(小伙伴) 在此追加方法 ─────────────────────────────
