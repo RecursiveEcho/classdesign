@@ -25,6 +25,18 @@
 mvn spring-boot:run
 ```
 
+## 前端启动
+
+先按上面的步骤启动后端，然后在另一个终端运行：
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+在项目根目录执行上述命令，按终端显示的地址打开网页。前端默认连接 `localhost:8080`；如果后端使用其他端口，可在启动前端时指定，例如 `VITE_API_TARGET=http://localhost:18083 npm run dev`。三维场景需要支持 WebGL 的浏览器。
+
 ## API 列表
 
 - `GET /api/v1/areas` 读取居民区

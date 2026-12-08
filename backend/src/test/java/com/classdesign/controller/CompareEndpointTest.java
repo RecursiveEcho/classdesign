@@ -17,6 +17,7 @@ import java.util.List;
 
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -73,5 +74,14 @@ class CompareEndpointTest {
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
             .andExpect(jsonPath("$.data").doesNotExist());
+    }
+
+    @Test void invalidQueryParametersReturnClearErrors() throws Exception {
+        mvc.perform(get("/api/v1/edges/by-cost").param("min", "1"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("缺少参数：max"));
+        mvc.perform(get("/api/v1/edges/by-cost").param("min", "abc").param("max", "10"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("参数格式不正确：min"));
     }
 }
