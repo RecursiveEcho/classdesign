@@ -4,12 +4,15 @@ import com.classdesign.dto.ApiResult;
 import com.classdesign.dto.CompareRequest;
 import com.classdesign.dto.CompareResponse;
 import com.classdesign.dto.GraphSummaryResponse;
+import com.classdesign.dto.PlanDetailResponse;
+import com.classdesign.dto.PlanSummaryResponse;
 import com.classdesign.graph.UndirectedGraph;
 import com.classdesign.model.ConstructionPlan;
 import com.classdesign.model.PipelineEdge;
 import com.classdesign.model.ResidentialArea;
 import com.classdesign.service.MstCompareService;
 import com.classdesign.service.PipelineQueryService;
+import com.classdesign.service.PlanService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -18,6 +21,7 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -40,10 +44,13 @@ public class ApiController {
 
     private final PipelineQueryService pipelineQueryService;
     private final MstCompareService mstCompareService;
+    private final PlanService planService;
 
-    public ApiController(PipelineQueryService pipelineQueryService, MstCompareService mstCompareService) {
+    public ApiController(PipelineQueryService pipelineQueryService, MstCompareService mstCompareService,
+                         PlanService planService) {
         this.pipelineQueryService = pipelineQueryService;
         this.mstCompareService = mstCompareService;
+        this.planService = planService;
     }
 
     // ── 功能 1：从数据库读取敷设代价 ──────────────────────────────────────
@@ -83,17 +90,19 @@ public class ApiController {
 
     // ── 功能 3：Prim / Kruskal 比较 ───────────────────────────────────────
 
-    @Operation(summary = "比较两种最小生成树算法", description = "对同一张图分别求解，返回各自选边、总代价及是否一致")
+    @Operation(summary = "比较两种最小生成树算法", description = "对同一张图分别求解，返回各自选边、总代价及是否一致，并把两套方案存档")
     @PostMapping("/mst/compare")
     public ApiResult<CompareResponse> mstCompare(@Valid @RequestBody CompareRequest request) {
         UndirectedGraph graph = pipelineQueryService.loadAndBuildGraph();
         MstCompareService.CompareResult result = mstCompareService.compare(
                 graph, request.getFirstAlgorithm(), request.getSecondAlgorithm());
+        PlanService.PlanIds planIds = planService.savePlans(result.firstPlan(), result.secondPlan());
         return ApiResult.ok(new CompareResponse(
                 result.firstPlan().getAlgorithm(), result.firstTotal(),
                 result.secondPlan().getAlgorithm(), result.secondTotal(),
                 result.sameTotalCost(),
-                selectedEdges(result.firstPlan(), graph), selectedEdges(result.secondPlan(), graph)));
+                selectedEdges(result.firstPlan(), graph), selectedEdges(result.secondPlan(), graph),
+                planIds.first(), planIds.second()));
     }
 
     private List<CompareResponse.SelectedEdgeResponse> selectedEdges(ConstructionPlan plan, UndirectedGraph graph) {
@@ -106,7 +115,18 @@ public class ApiController {
         }).toList();
     }
 
-    // ── 功能 4-6：TODO(小伙伴) 在此追加方法 ─────────────────────────────
-    // 例如：GET /api/v1/plans 历史方案列表
-    //       GET /api/v1/plans/{id} 方案详情（选中边 + 总代价）
+    // ── 方案存档与历史查询 ──────────────────────────────────────────────
+
+    @Operation(summary = "历史方案列表", description = "按生成时间倒序返回存档方案，含总价与选中边数")
+    @GetMapping("/plans")
+    public ApiResult<List<PlanSummaryResponse>> plans() {
+        return ApiResult.ok(planService.listPlans());
+    }
+
+    @Operation(summary = "历史方案详情", description = "返回某方案选中管道明细与总代价")
+    @GetMapping("/plans/{id}")
+    public ApiResult<PlanDetailResponse> planDetail(
+            @Parameter(description = "方案编号", example = "1") @PathVariable Integer id) {
+        return ApiResult.ok(planService.getPlanDetail(id));
+    }
 }

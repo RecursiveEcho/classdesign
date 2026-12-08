@@ -2,16 +2,18 @@
 
 ## 当前进度（先看这里）
 
-技术方案：**Spring Boot 后端最小 MVP**，前端暂不做。代码在 [`backend/`](backend/)，接口说明见 [`backend/README.md`](backend/README.md)。
+技术方案：**Spring Boot 后端 + Vue 3 前端**。后端代码在 [`backend/`](backend/)，接口说明见 [`backend/README.md`](backend/README.md)；前端代码在 [`frontend/`](frontend/)。
 
 | 必做功能 | 状态 |
 | --- | --- |
-| 1. 从数据库读取敷设代价 | 已实现（API） |
-| 2. 构图，且 `N > 10` | 已实现（API） |
-| 3. Prim / Kruskal 比较 | 骨架已实现；**算法本体待你填** |
-| 4. 输出方案（边 + 总代价） | 未做（留给小伙伴） |
-| 5. 菜单 / 交互 | 未做（留给小伙伴；后续可用前端） |
-| 6. 非法数据与不连通图处理 | 仅有基础报错；完整交互未做 |
+| 1. 从数据库读取敷设代价 | 已实现（API + 前端展示） |
+| 2. 构图，且 `N > 10` | 已实现（API，含校验） |
+| 3. Prim / Kruskal 比较 | 已实现（两个 Solver 完成，接口 + 前端对比展示） |
+| 4. 输出方案（边 + 总代价） | 已实现（接口返回选边与总价，前端列表 + 3D 图展示） |
+| 5. 菜单 / 交互 | 已实现（前端侧边栏导航） |
+| 6. 非法数据与不连通图处理 | 已实现（构图时统一校验非法边：负代价/自环/重复边/悬空端点，校验在读数据后、计算前执行一次；不连通图两算法均报错；前端显示提示） |
+
+方案存档与历史查询（存储要求）：已实现。每次计算自动把两套方案存入 `construction_plan` / `plan_edge` 表，`GET /api/v1/plans` 查历史、`GET /api/v1/plans/{id}` 看详情。
 
 ## 设计内容
 
@@ -65,41 +67,26 @@
 
 程序从数据库读出全部居民区和候选边来构图，这样也能发现没有任何连边的居民区。Prim 和 Kruskal 对同一张图分别求解，各自返回一个 `ConstructionPlan`。数据库读写由单独的存取代码负责。
 
-## 代码结构与协作分工
-
-根目录只保留课设文档与建表脚本；可运行代码都在 `backend/`。
+## 代码结构
 
 ```
 classdesign/
 ├── schema.sql                 # 四张表
 ├── README.md                  # 本题说明 + 进度
-└── backend/                   # Spring Boot
-    ├── pom.xml
-    ├── README.md              # 启动与 API
-    └── src/main/java/com/classdesign/
-        ├── model/             # 居民区、边、方案
-        ├── mapper/            # 功能1：读 MySQL
-        ├── graph/             # 功能2：无向图 + N>10
-        ├── service/           # 接口：读库编排、比较两种算法
-        │   ├── impl/          # Service 实现类
-        │   └── solver/        # MstSolver 接口
-        │       └── impl/      # Prim / Kruskal（你改这里）
-        ├── controller/        # HTTP 接口
-        ├── dto/               # 请求/响应小对象（含统一外壳 ApiResult）
-        └── exception/         # 异常转 ApiResult
+├── backend/                   # Spring Boot：读库、构图、算法、方案存档与历史查询
+└── frontend/                  # Vue 3：数据概览、代价查询、方案比较、方案历史
 ```
 
-| 谁 | 改哪里 |
-| --- | --- |
-| 你 | 只改 `backend/.../service/solver/impl/PrimSolver.java` 和 `KruskalSolver.java` |
-| 小伙伴 | 功能 4–6（输出、交互、非法/不连通）；不要改你的两个 Solver |
-| 公共约定 | `ConstructionPlan` 表示一套方案；算法返回它，展示层只读它 |
+后端 `src/main/java/com/classdesign/` 分包：`model`（居民区、边、方案及 `PlanRecord`/`PlanEdgeRecord` 存档实体）、`mapper`（读 MySQL，含方案历史查询）、`graph`（无向图 + N>10 校验）、`service`（读库编排、算法比较、`PlanService` 存档与历史）、`service/solver/impl`（Prim / Kruskal）、`controller`（HTTP 接口）、`dto`（请求/响应，含统一外壳 `ApiResult`）、`exception`（异常转 ApiResult）。
+
+公共约定：`ConstructionPlan` 表示一套方案；算法返回它，存档层读它写库，展示层只读接口返回的 JSON。
 
 ### 最小 API（细节见 backend/README）
 
 - `GET /api/v1/areas`、`/edges`、`/edges/by-cost` → 功能 1
 - `GET /api/v1/graph/summary` → 功能 2
-- `POST /api/v1/mst/compare` → 功能 3（算法未写完时返回未实现）
+- `POST /api/v1/mst/compare` → 功能 3（计算后自动存档两套方案，返回含 planId）
+- `GET /api/v1/plans`、`/api/v1/plans/{id}` → 方案历史列表与详情
 - 成功/失败都包在 `ApiResult`（`code` / `message` / `data`）里
 
 ### 启动
@@ -107,6 +94,7 @@ classdesign/
 1. `mysql -u 用户名 -p 数据库名 < schema.sql`，准备 `N > 10` 样例数据。
 2. `cd backend && cp .env.example .env`，改 `.env` 里的数据库账号密码。
 3. 在 `backend` 目录运行 `mvn spring-boot:run`（工作目录要在 `backend`，才会读到 `.env`）。
+4. 前端：`cd frontend && npm install && npm run dev`；后端不在 8080 时用 `VITE_API_TARGET=http://localhost:端口 npm run dev` 指定。
 
 ## 测试重点
 

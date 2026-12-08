@@ -4,6 +4,7 @@ import com.classdesign.graph.UndirectedGraph;
 import com.classdesign.model.PipelineEdge;
 import com.classdesign.model.ResidentialArea;
 import com.classdesign.service.PipelineQueryService;
+import com.classdesign.service.PlanService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -15,6 +16,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.math.BigDecimal;
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -25,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CompareEndpointTest {
     @Autowired MockMvc mvc;
     @MockBean PipelineQueryService queryService;
+    @MockBean PlanService planService;
 
     private ResidentialArea area(int id) {
         ResidentialArea area = new ResidentialArea();
@@ -43,6 +48,7 @@ class CompareEndpointTest {
     }
 
     private void compare() throws Exception {
+        when(planService.savePlans(any(), any())).thenReturn(new PlanService.PlanIds(1, 2));
         mvc.perform(post("/api/v1/mst/compare").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"firstAlgorithm\":\"Prim\",\"secondAlgorithm\":\"Kruskal\"}"))
             .andExpect(status().isOk())
@@ -56,7 +62,9 @@ class CompareEndpointTest {
             .andExpect(jsonPath("$.data.firstSelectedEdges[0].areaAName").value("居民区1"))
             .andExpect(jsonPath("$.data.firstSelectedEdges[0].selectedCost").value(1.00))
             .andExpect(jsonPath("$.data.firstSelectedEdges[1].id").value(2))
-            .andExpect(jsonPath("$.data.secondSelectedEdges[0].id").value(3));
+            .andExpect(jsonPath("$.data.secondSelectedEdges[0].id").value(3))
+            .andExpect(jsonPath("$.data.firstPlanId").value(1))
+            .andExpect(jsonPath("$.data.secondPlanId").value(2));
     }
 
     @Test void equalCostDifferentEdges() throws Exception {
@@ -74,6 +82,18 @@ class CompareEndpointTest {
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
             .andExpect(jsonPath("$.data").doesNotExist());
+    }
+
+    @Test void invalidGraphDataReturns400AndSkipsSave() throws Exception {
+        when(queryService.loadAndBuildGraph())
+                .thenThrow(new IllegalArgumentException("存在重复管道: 1:2"));
+        mvc.perform(post("/api/v1/mst/compare").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"firstAlgorithm\":\"Prim\",\"secondAlgorithm\":\"Kruskal\"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+            .andExpect(jsonPath("$.message").value("存在重复管道: 1:2"))
+            .andExpect(jsonPath("$.data").doesNotExist());
+        verify(planService, never()).savePlans(any(), any());
     }
 
     @Test void invalidQueryParametersReturnClearErrors() throws Exception {

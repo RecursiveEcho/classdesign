@@ -54,6 +54,13 @@ public class GlobalExceptionHandler {
                 .body(ApiResult.fail("BAD_REQUEST", ex.getMessage()));
     }
 
+    /** 查询的资源不存在（如查不到某个历史方案） */
+    @ExceptionHandler(NotFoundException.class)
+    public ResponseEntity<ApiResult<Void>> handleNotFound(NotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResult.fail("NOT_FOUND", ex.getMessage()));
+    }
+
     /** 兜底：未预期异常，只记日志，不把堆栈暴露给前端 */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResult<Void>> handleOthers(Exception ex) {

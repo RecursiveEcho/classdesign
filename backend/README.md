@@ -1,19 +1,14 @@
-# backend MVP（Spring Boot）
+# backend（Spring Boot）
 
-当前只做后端最小 MVP，前端暂不实现。
-
-## 已实现（对应课设功能 1-3）
+## 已实现（对应课设功能 1-6 + 存储要求）
 
 1. 功能1：从 MySQL 读取居民区与管道代价
 2. 功能2：构造无向图并校验 `N > 10`
 3. 功能3：比较 Prim 和 Kruskal 的总代价并返回选中的管道
+4. 功能4-6：输出方案（选边+总价）、菜单交互、非法数据与不连通图处理
+5. 存储要求：每次比较自动把两套方案存入 `construction_plan` / `plan_edge`（同一事务），并提供历史列表与详情查询
 
-## 你要改的文件（低耦合）
-
-- `src/main/java/com/classdesign/service/solver/impl/PrimSolver.java`
-- `src/main/java/com/classdesign/service/solver/impl/KruskalSolver.java`
-
-只改这两个类即可，不用改 Controller / Mapper。
+关键文件：算法在 `service/solver/impl/PrimSolver.java`（优先队列）、`KruskalSolver.java`（并查集）；方案存档在 `model/PlanRecord`、`model/PlanEdgeRecord`、`mapper/PlanRecordMapper`、`mapper/PlanEdgeRecordMapper`、`service/PlanService`；构图与非法边校验（负代价/自环/重复边/悬空端点）在 `graph/UndirectedGraph.java`。
 
 ## 启动
 
@@ -43,7 +38,9 @@ npm run dev
 - `GET /api/v1/edges` 读取候选边
 - `GET /api/v1/edges/by-cost?min=1&max=100` 按代价范围查边
 - `GET /api/v1/graph/summary` 构图并返回顶点/边数量（会触发 `N > 10` 校验）
-- `POST /api/v1/mst/compare` 比较两算法，返回总代价及各自选中的管道
+- `POST /api/v1/mst/compare` 比较两算法，返回总代价及各自选中的管道，并把两套方案存档（响应含 `firstPlanId` / `secondPlanId`）
+- `GET /api/v1/plans` 历史方案列表（按生成时间倒序，含总价与选中边数）
+- `GET /api/v1/plans/{id}` 方案详情（算法、时间、选中管道明细与总价；方案不存在时返回 404 `NOT_FOUND`）
 
 所有接口（含报错）统一包在 `ApiResult` 里：
 
@@ -69,7 +66,9 @@ npm run dev
     "secondTotal": 1.00,
     "sameTotalCost": true,
     "firstSelectedEdges": [{"id": 1, "areaAId": 1, "areaAName": "居民区A", "areaBId": 2, "areaBName": "居民区B", "selectedCost": 1.00}],
-    "secondSelectedEdges": [{"id": 1, "areaAId": 1, "areaAName": "居民区A", "areaBId": 2, "areaBName": "居民区B", "selectedCost": 1.00}]
+    "secondSelectedEdges": [{"id": 1, "areaAId": 1, "areaAName": "居民区A", "areaBId": 2, "areaBName": "居民区B", "selectedCost": 1.00}],
+    "firstPlanId": 1,
+    "secondPlanId": 2
   }
 }
 ```
