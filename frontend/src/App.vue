@@ -1,24 +1,431 @@
 <script setup>
-import {ref,computed,onMounted} from 'vue'
-import {Network,Database,Search,GitCompareArrows,Play,RotateCcw,AlertCircle,MousePointer2} from 'lucide-vue-next'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import {
+  RotateCcw,
+  AlertCircle,
+  MousePointer2,
+  GitCompareArrows,
+  MapPin,
+  Search,
+  X,
+} from 'lucide-vue-next'
 import NetworkScene from './NetworkScene.vue'
-const active=ref('overview'),areas=ref([]),edges=ref([]),error=ref(''),loading=ref(false),min=ref(''),max=ref(''),queryError=ref(''),queryResult=ref(null),querying=ref(false),result=ref(null),calculating=ref(false),algorithm=ref('first'),selectedId=ref(null),sceneError=ref(false),network=ref(null)
-const areaNames=computed(()=>new Map(areas.value.map(a=>[a.id,a.name])))
-const selectedArea=computed(()=>areas.value.find(a=>a.id===selectedId.value))
-const adjacent=computed(()=>edges.value.filter(e=>e.areaAId===selectedId.value||e.areaBId===selectedId.value))
-const chosen=computed(()=>result.value?(algorithm.value==='first'?result.value.firstSelectedEdges:result.value.secondSelectedEdges):[])
-const name=id=>areaNames.value.get(id)||`居民区 ${id}`,cost=n=>Number(n).toFixed(2)
-async function request(path,options){let response;try{response=await fetch(path,options)}catch{throw new Error('无法连接服务器，请检查后端是否启动。')}let body;try{body=await response.json()}catch{throw new Error('无法连接服务器，请检查后端是否启动。')}if(!response.ok||body.code!=='OK')throw new Error(body.message||'请求失败，请稍后重试。');return body.data}
-async function load(){loading.value=true;error.value='';try{[areas.value,edges.value]=await Promise.all([request('/api/v1/areas'),request('/api/v1/edges')])}catch(e){error.value=e.message}finally{loading.value=false}}
-async function search(){queryResult.value=null;queryError.value='';const a=min.value.trim(),b=max.value.trim();if(!a||!b){queryError.value='请输入最低代价和最高代价。';return}if(a.startsWith('-')||b.startsWith('-')){queryError.value='代价不能为负数。';return}if(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(a)||!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(b)||!Number.isFinite(+a)||!Number.isFinite(+b)){queryError.value='请输入有效的数字。';return}if(+a>+b){queryError.value='最低代价不能大于最高代价。';return}querying.value=true;try{queryResult.value=await request(`/api/v1/edges/by-cost?${new URLSearchParams({min:a,max:b})}`)}catch(e){queryError.value=e.message}finally{querying.value=false}}
-async function calculate(){calculating.value=true;error.value='';result.value=null;try{result.value=await request('/api/v1/mst/compare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({firstAlgorithm:'Prim',secondAlgorithm:'Kruskal'})});algorithm.value='first'}catch(e){error.value=e.message}finally{calculating.value=false}}
-async function reload(){await load();if(!error.value&&areas.value.length)await calculate()}
-async function showAlgorithm(which){active.value='compare';if(!result.value)await calculate();if(result.value)algorithm.value=which}
-function go(id){active.value=id;error.value=''}onMounted(async()=>{await load();if(!error.value&&areas.value.length){selectedId.value=areas.value[0].id;await calculate()}})
+import TopToolbar from './components/TopToolbar.vue'
+import PlaybackBar from './components/PlaybackBar.vue'
+import PlanCompareTab from './components/PlanCompareTab.vue'
+import AreaDetailTab from './components/AreaDetailTab.vue'
+import CostQueryTab from './components/CostQueryTab.vue'
+import { fetchAreas, fetchEdges, fetchEdgesByCost, compareMst } from './utils/api'
+import { validateCostRange, computeDiffData, computePlanMetrics } from './utils/mst'
+
+const areas = ref([])
+const edges = ref([])
+const result = ref(null)
+
+const viewMode = ref('prim')
+const diffOnly = ref(false)
+const activeTab = ref('compare')
+
+const selectedAreaId = ref(null)
+const focusedEdgeId = ref(null)
+
+const queryMin = ref('')
+const queryMax = ref('')
+const queryError = ref('')
+const queryResult = ref(null)
+const querying = ref(false)
+
+const loading = ref(false)
+const calculating = ref(false)
+const error = ref('')
+const sceneError = ref(false)
+
+const visibleStepCount = ref(0)
+const isPlaying = ref(false)
+const networkRef = ref(null)
+
+let playTimer = null
+
+const diffData = computed(() => computeDiffData(result.value))
+const primEdgeIds = computed(() => Array.from(diffData.value.primIds))
+const kruskalEdgeIds = computed(() => Array.from(diffData.value.kruskalIds))
+const metrics = computed(() => computePlanMetrics(edges.value, result.value, viewMode.value))
+
+const activeSteps = computed(() => {
+  if (!result.value) return []
+  if (viewMode.value === 'prim') {
+    return (result.value.firstSelectedEdges || []).map((e) => ({ ...e, diffType: 'prim' }))
+  }
+  if (viewMode.value === 'kruskal') {
+    return (result.value.secondSelectedEdges || []).map((e) => ({ ...e, diffType: 'kruskal' }))
+  }
+  return diffOnly.value
+    ? diffData.value.diffOnlyEdges
+    : diffData.value.combinedDiffEdges
+})
+
+const filteredEdgeIds = computed(() =>
+  queryResult.value === null ? null : queryResult.value.map((e) => e.id),
+)
+
+const inspectorTabs = [
+  { id: 'compare', label: '方案对比', icon: GitCompareArrows },
+  { id: 'detail', label: '居民区详情', icon: MapPin },
+  { id: 'query', label: '代价查询', icon: Search },
+]
+
+function stopPlayback() {
+  if (playTimer !== null) {
+    clearInterval(playTimer)
+    playTimer = null
+  }
+  isPlaying.value = false
+}
+
+function startPlayback(fromBeginning = true) {
+  stopPlayback()
+  const total = activeSteps.value.length
+  if (!total) {
+    visibleStepCount.value = 0
+    return
+  }
+
+  const reduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  if (reduced) {
+    visibleStepCount.value = total
+    return
+  }
+
+  if (fromBeginning) {
+    visibleStepCount.value = 0
+  } else if (visibleStepCount.value >= total) {
+    visibleStepCount.value = 0
+  }
+
+  isPlaying.value = true
+  playTimer = setInterval(() => {
+    if (visibleStepCount.value < activeSteps.value.length) {
+      visibleStepCount.value += 1
+    } else {
+      stopPlayback()
+    }
+  }, 220)
+}
+
+function togglePlay() {
+  if (isPlaying.value) {
+    stopPlayback()
+  } else {
+    startPlayback(false)
+  }
+}
+
+function stepPrev() {
+  stopPlayback()
+  visibleStepCount.value = Math.max(0, visibleStepCount.value - 1)
+}
+
+function stepNext() {
+  stopPlayback()
+  visibleStepCount.value = Math.min(activeSteps.value.length, visibleStepCount.value + 1)
+}
+
+function replayPlayback() {
+  startPlayback(true)
+}
+
+async function loadData() {
+  loading.value = true
+  error.value = ''
+  try {
+    const [areaList, edgeList] = await Promise.all([fetchAreas(), fetchEdges()])
+    areas.value = areaList
+    edges.value = edgeList
+    if (selectedAreaId.value !== null && !areaList.some((a) => a.id === selectedAreaId.value)) {
+      selectedAreaId.value = null
+    }
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function calculate() {
+  calculating.value = true
+  error.value = ''
+  stopPlayback()
+  try {
+    result.value = await compareMst()
+    focusedEdgeId.value = null
+    startPlayback(true)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    calculating.value = false
+  }
+}
+
+async function refreshAll() {
+  queryResult.value = null
+  queryError.value = ''
+  focusedEdgeId.value = null
+  await loadData()
+  if (!error.value && areas.value.length) {
+    await calculate()
+  }
+}
+
+async function runCostSearch() {
+  queryError.value = ''
+  const check = validateCostRange(queryMin.value, queryMax.value)
+  if (!check.valid) {
+    queryResult.value = null
+    queryError.value = check.error
+    return
+  }
+
+  querying.value = true
+  try {
+    queryResult.value = await fetchEdgesByCost(check.min, check.max)
+    focusedEdgeId.value = null
+  } catch (e) {
+    queryResult.value = null
+    queryError.value = e.message
+  } finally {
+    querying.value = false
+  }
+}
+
+function clearCostFilter() {
+  queryResult.value = null
+  queryError.value = ''
+  focusedEdgeId.value = null
+}
+
+function handleSelectArea(id) {
+  selectedAreaId.value = id
+  if (id !== null) {
+    activeTab.value = 'detail'
+  }
+}
+
+function handleFocusEdge(edgeId) {
+  focusedEdgeId.value = focusedEdgeId.value === edgeId ? null : edgeId
+  if (focusedEdgeId.value !== null) {
+    const idx = activeSteps.value.findIndex((s) => s.id === focusedEdgeId.value)
+    if (idx >= 0 && visibleStepCount.value <= idx) {
+      stopPlayback()
+      visibleStepCount.value = idx + 1
+    }
+  }
+}
+
+watch(viewMode, () => {
+  focusedEdgeId.value = null
+  if (result.value) {
+    startPlayback(true)
+  }
+})
+
+watch(diffOnly, () => {
+  if (viewMode.value === 'diff' && result.value) {
+    startPlayback(true)
+  }
+})
+
+onMounted(async () => {
+  await loadData()
+  if (!error.value && areas.value.length) {
+    selectedAreaId.value = areas.value[0].id
+    await calculate()
+  }
+})
+
+onBeforeUnmount(() => {
+  stopPlayback()
+})
 </script>
-<template><div class="app-shell"><header class="topbar"><div class="brand"><Network :size="27"/><strong>管道规划</strong><span>管道网络探索与比较的教学工具</span></div></header>
-<main class="layout"><aside class="sidebar frame"><h2>功能导航</h2><nav aria-label="主菜单"><button :class="{active:active==='overview'}" @click="go('overview')"><Database :size="20"/>数据概览</button><button :class="{active:active==='search'}" @click="go('search')"><Search :size="20"/>代价查询</button><button :class="{active:active==='compare'}" @click="go('compare')"><GitCompareArrows :size="20"/>方案比较</button><button @click="showAlgorithm('first')"><Network :size="20"/>查看 Prim 方案</button><button @click="showAlgorithm('second')"><Network :size="20"/>查看 Kruskal 方案</button></nav><section class="sidebar-section"><h3>数据集信息</h3><div><span>居民区数量</span><b>{{areas.length}}</b></div><div><span>候选管道数量</span><b>{{edges.length}}</b></div><div><span>方案选中管道</span><b>{{result?chosen.length:'—'}}</b></div><div><span>当前方案总价</span><b>{{result?cost(algorithm==='first'?result.firstTotal:result.secondTotal):'—'}}</b></div></section><section class="sidebar-section legend"><h3>图例</h3><p><i class="dot active-dot"></i>选中居民区</p><p><i class="dot"></i>其他居民区</p><p><i class="line selected-line"></i>选中管道</p><p><i class="line"></i>候选管道</p></section><button class="refresh" @click="reload" :disabled="loading"><RotateCcw :size="15"/>{{loading?'刷新中…':'刷新数据'}}</button></aside>
-<section class="workspace"><div v-if="error" class="message error" role="alert"><AlertCircle :size="17"/>{{error}} <button @click="reload">重试</button></div><div v-if="active==='search'" class="search-panel frame"><div><h2>代价范围查询</h2><p>输入最低和最高代价，筛选候选管道。</p></div><form @submit.prevent="search" novalidate><label>最低代价<input v-model="min" type="text" inputmode="decimal" placeholder="例如 0" @input="queryError=''"/></label><label>最高代价<input v-model="max" type="text" inputmode="decimal" placeholder="例如 20" @input="queryError=''"/></label><button class="primary" :disabled="querying"><Search :size="17"/>{{querying?'查询中…':'查询管道'}}</button></form><div v-if="queryError" class="message error" role="alert">{{queryError}}</div><template v-if="queryResult"><h3>查询结果 · {{queryResult.length}} 条</h3><p v-if="!queryResult.length">没有查询结果，请调整代价范围。</p><div v-for="e in queryResult" :key="e.id" class="row"><span>{{name(e.areaAId)}} — {{name(e.areaBId)}}</span><strong>{{cost(e.cost)}}</strong></div></template></div>
-<div class="top-regions"><section class="map-panel frame"><div class="section-heading"><div><h1>居民区管道网络</h1><p>居民区 {{areas.length}} 个 <span>│</span> 候选管道 {{edges.length}} 条 <span v-if="result">│ 当前方案 {{chosen.length}} 条</span></p></div><button class="icon-button" aria-label="重置视角" title="重置视角" @click="network?.reset()"><RotateCcw :size="17"/></button></div><div class="map-wrap"><NetworkScene ref="network" :areas="areas" :edges="edges" :selected-edges="chosen" :selected-id="selectedId" @select="selectedId=$event" @unavailable="sceneError=true"/><div v-if="loading" class="map-hint">正在读取数据…</div><div v-else-if="sceneError" class="map-hint" role="alert">无法显示三维图，请使用列表查看。</div><div v-else class="map-hint"><MousePointer2 :size="14"/>拖动旋转 · 滚轮缩放 · 点击节点</div><div class="map-note">背景仅为示意，节点位置不代表实际地理位置</div></div></section>
-<aside class="details frame"><h2>居民区详情</h2><template v-if="selectedArea"><div class="selected-area"><span class="area-icon"><Network :size="19"/></span><strong>{{selectedArea.name}}</strong><small>已选中</small></div><div class="detail-line"><span>编号</span><b>{{selectedArea.id}}</b></div><div class="detail-line"><span>名称</span><b>{{selectedArea.name}}</b></div><h3>相连的候选管道（{{adjacent.length}} 条）</h3><div class="table"><div class="table-head"><span>邻接居民区</span><span>代价</span></div><div v-for="e in adjacent" :key="e.id" class="table-row"><span>{{name(e.areaAId===selectedId?e.areaBId:e.areaAId)}}</span><span>{{cost(e.cost)}}</span></div></div><button class="text-button" @click="selectedId=null">清除选择</button></template><template v-else><p class="empty">点击网络中的节点，或在下方列表选择居民区。</p><div class="area-buttons"><button v-for="a in areas" :key="a.id" @click="selectedId=a.id">{{a.name}}</button></div></template></aside></div>
-<section class="comparison frame"><div class="section-heading"><div><h2>方案计算与比较</h2><p>对同一张图分别运行 Prim 和 Kruskal。</p></div><button class="primary" @click="calculate" :disabled="calculating"><Play :size="17" fill="currentColor"/>{{calculating?'正在计算…':result?'重新计算':'计算方案'}}</button></div><div v-if="result" class="comparison-content"><article class="result-box" :class="{picked:algorithm==='first'}"><button class="result-title" :aria-pressed="algorithm==='first'" @click="algorithm='first'"><Network :size="18"/>Prim 算法结果</button><p>选中管道（{{result.firstSelectedEdges.length}} 条）</p><div class="result-edges"><div v-for="e in result.firstSelectedEdges" :key="e.id">#{{e.id}} · {{e.areaAName}}—{{e.areaBName}} · {{cost(e.selectedCost)}}</div></div><div class="total"><span>总代价</span><strong>{{cost(result.firstTotal)}}</strong></div></article><article class="result-box" :class="{picked:algorithm==='second'}"><button class="result-title" :aria-pressed="algorithm==='second'" @click="algorithm='second'"><Network :size="18"/>Kruskal 算法结果</button><p>选中管道（{{result.secondSelectedEdges.length}} 条）</p><div class="result-edges"><div v-for="e in result.secondSelectedEdges" :key="e.id">#{{e.id}} · {{e.areaAName}}—{{e.areaBName}} · {{cost(e.selectedCost)}}</div></div><div class="total"><span>总代价</span><strong>{{cost(result.secondTotal)}}</strong></div></article><article class="result-box"><h3>方案比较</h3><div class="detail-line"><span>选中管道数</span><b>{{result.firstSelectedEdges.length}} / {{result.secondSelectedEdges.length}}</b></div><div class="detail-line"><span>总代价</span><b>{{cost(result.firstTotal)}} / {{cost(result.secondTotal)}}</b></div><div class="detail-line"><span>是否一致</span><b>{{result.sameTotalCost?'是':'否'}}</b></div></article></div><p v-else class="empty">点击“计算方案”后，在这里查看两种算法的结果。</p><p v-if="result" class="note">可点击算法标题切换地图中的方案。动画仅展示结果，不代表算法实际选边过程；代价相同的方案可能选边不同。</p></section></section></main></div></template>
+
+<template>
+  <div class="app-shell">
+    <TopToolbar
+      v-model:view-mode="viewMode"
+      :area-count="areas.length"
+      :edge-count="edges.length"
+      :total-cost="metrics.activeTotalCost"
+      :compression-rate="metrics.compressionRate"
+      :has-result="Boolean(result)"
+      :loading="loading"
+      :calculating="calculating"
+      @calculate="calculate"
+      @refresh="refreshAll"
+    />
+
+    <div v-if="error" class="global-error" role="alert">
+      <AlertCircle :size="16" />
+      <span>{{ error }}</span>
+      <button type="button" @click="refreshAll">重试</button>
+    </div>
+
+    <main class="workspace-grid">
+      <section class="stage-card">
+        <div class="stage-head">
+          <div class="stage-title-group">
+            <h1>居民区三维管道网络</h1>
+            <div class="stage-legend">
+              <span><i class="legend-dot is-selected" />选中居民区</span>
+              <span><i class="legend-dot" />居民区</span>
+              <span v-if="viewMode === 'diff'">
+                <i class="legend-line is-shared" />共同选中
+              </span>
+              <span v-if="viewMode === 'diff'">
+                <i class="legend-line is-prim" />仅 Prim
+              </span>
+              <span v-if="viewMode === 'diff'">
+                <i class="legend-line is-kruskal" />仅 Kruskal
+              </span>
+              <span v-else>
+                <i class="legend-line is-shared" />方案选中
+              </span>
+              <span><i class="legend-line is-candidate" />候选管道</span>
+            </div>
+          </div>
+
+          <div class="stage-tools">
+            <span v-if="queryResult !== null" class="active-filter-chip">
+              代价筛选：{{ queryResult.length }} 条
+              <button
+                type="button"
+                aria-label="清除代价筛选"
+                @click="clearCostFilter"
+              >
+                <X :size="12" />
+              </button>
+            </span>
+
+            <button
+              type="button"
+              class="icon-btn"
+              title="重置视角"
+              aria-label="重置视角"
+              @click="networkRef?.reset()"
+            >
+              <RotateCcw :size="16" />
+            </button>
+          </div>
+        </div>
+
+        <div class="canvas-stage">
+          <NetworkScene
+            ref="networkRef"
+            :areas="areas"
+            :edges="edges"
+            :view-mode="viewMode"
+            :prim-edge-ids="primEdgeIds"
+            :kruskal-edge-ids="kruskalEdgeIds"
+            :active-steps="activeSteps"
+            :visible-step-count="visibleStepCount"
+            :diff-only="diffOnly"
+            :selected-area-id="selectedAreaId"
+            :focused-edge-id="focusedEdgeId"
+            :filtered-edge-ids="filteredEdgeIds"
+            @select-area="handleSelectArea"
+            @select-edge="handleFocusEdge"
+            @unavailable="sceneError = true"
+          />
+
+          <div v-if="loading" class="stage-overlay-hint">正在加载居民区与管道数据…</div>
+          <div v-else-if="sceneError" class="stage-overlay-hint is-error" role="alert">
+            当前浏览器不支持 WebGL，无法渲染 3D 视图，请使用右侧面板查看数据。
+          </div>
+          <div v-else class="stage-corner-hint">
+            <MousePointer2 :size="13" />
+            <span>拖动旋转 · 滚轮缩放 · 点击节点或管道</span>
+          </div>
+        </div>
+
+        <PlaybackBar
+          :steps="activeSteps"
+          :visible-count="visibleStepCount"
+          :is-playing="isPlaying"
+          :view-mode="viewMode"
+          @toggle-play="togglePlay"
+          @prev="stepPrev"
+          @next="stepNext"
+          @replay="replayPlayback"
+        />
+      </section>
+
+      <aside class="inspector-card" aria-label="方案与详情检查器">
+        <div class="inspector-tabs" role="tablist">
+          <button
+            v-for="tab in inspectorTabs"
+            :key="tab.id"
+            type="button"
+            role="tab"
+            class="inspector-tab"
+            :class="{ active: activeTab === tab.id }"
+            :aria-selected="activeTab === tab.id"
+            @click="activeTab = tab.id"
+          >
+            <component :is="tab.icon" :size="15" />
+            <span>{{ tab.label }}</span>
+          </button>
+        </div>
+
+        <div class="inspector-scroll">
+          <PlanCompareTab
+            v-if="activeTab === 'compare'"
+            :result="result"
+            :view-mode="viewMode"
+            :diff-data="diffData"
+            :metrics="metrics"
+            :diff-only="diffOnly"
+            :active-steps="activeSteps"
+            :visible-step-count="visibleStepCount"
+            :focused-edge-id="focusedEdgeId"
+            :candidate-edge-count="edges.length"
+            @update:diff-only="diffOnly = $event"
+            @focus-edge="handleFocusEdge"
+            @switch-to-diff="viewMode = 'diff'"
+          />
+
+          <AreaDetailTab
+            v-else-if="activeTab === 'detail'"
+            :areas="areas"
+            :edges="edges"
+            :selected-area-id="selectedAreaId"
+            :view-mode="viewMode"
+            :prim-edge-ids="primEdgeIds"
+            :kruskal-edge-ids="kruskalEdgeIds"
+            :focused-edge-id="focusedEdgeId"
+            @select-area="handleSelectArea"
+            @focus-edge="handleFocusEdge"
+          />
+
+          <CostQueryTab
+            v-else
+            :areas="areas"
+            :min="queryMin"
+            :max="queryMax"
+            :query-error="queryError"
+            :query-result="queryResult"
+            :querying="querying"
+            :prim-edge-ids="primEdgeIds"
+            :kruskal-edge-ids="kruskalEdgeIds"
+            :focused-edge-id="focusedEdgeId"
+            @update:min="queryMin = $event; queryError = ''"
+            @update:max="queryMax = $event; queryError = ''"
+            @submit="runCostSearch"
+            @clear="clearCostFilter"
+            @focus-edge="handleFocusEdge"
+          />
+        </div>
+      </aside>
+    </main>
+  </div>
+</template>
